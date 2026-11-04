@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { AudioTreeNode } from "@/lib/useCatalog";
 
 const EMPTY_NODE: AudioTreeNode = { files: [], dirs: {} };
@@ -14,13 +14,11 @@ export default function SubfolderPicker({
   value: string;
   onChange: (path: string) => void;
 }) {
-  const [crumbs, setCrumbs] = useState<string[]>([]);
+  // The parent remounts this with a new key when the ad folder changes. Not
+  // reset from the tree itself: the catalog reloads while a batch runs, and
+  // that would drop the columns out of step with the selected value.
+  const [crumbs, setCrumbs] = useState<string[]>(() => value.split("/").filter(Boolean));
   const [newName, setNewName] = useState("");
-
-  // Ad folder changed underneath us (different tree object) — back to root.
-  useEffect(() => {
-    setCrumbs([]);
-  }, [tree]);
 
   // One column per depth: nodes[0] is the root's own subfolders, nodes[1]
   // is whatever crumbs[0] contains, etc. — clicking a folder in column i

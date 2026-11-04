@@ -10,21 +10,21 @@ const STATUS_LABEL: Record<Job["status"], string> = {
   error: "Erro",
 };
 
-const STATUS_COLOR: Record<Job["status"], string> = {
+export const STATUS_COLOR: Record<Job["status"], string> = {
   pending: "text-slate-400",
   running: "text-orange-400",
   done: "text-emerald-400",
   error: "text-red-400",
 };
 
-const STATUS_BORDER: Record<Job["status"], string> = {
+export const STATUS_BORDER: Record<Job["status"], string> = {
   pending: "border-slate-700",
   running: "border-orange-700",
   done: "border-emerald-800",
   error: "border-red-900",
 };
 
-const STATUS_BG: Record<Job["status"], string> = {
+export const STATUS_BG: Record<Job["status"], string> = {
   pending: "bg-slate-900/80",
   running: "bg-orange-950/40",
   done: "bg-emerald-950/30",

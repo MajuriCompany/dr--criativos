@@ -29,6 +29,7 @@ const EMPTY: Catalog = {
 export interface UseCatalogResult extends Catalog {
   refreshing: boolean;
   refresh: () => Promise<void>;
+  reload: () => Promise<void>;
 }
 
 export function useCatalog(): UseCatalogResult {
@@ -59,5 +60,5 @@ export function useCatalog(): UseCatalogResult {
     }
   }, [load]);
 
-  return { ...catalog, refreshing, refresh };
+  return { ...catalog, refreshing, refresh, reload: load };
 }

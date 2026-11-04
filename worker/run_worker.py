@@ -8,14 +8,17 @@ Run with: python run_worker.py  (or double-click start_worker.bat)
 from __future__ import annotations
 
 import json
+import msvcrt
 import re
 import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
+from typing import BinaryIO
 
 import config
 from jobs import (add_artifact, claim_job, mark_done, mark_error,
@@ -26,6 +29,7 @@ from pipeline import sync_takes, transcribe, tts
 from upstash_client import Upstash
 
 WORKER_ID = f"{socket.gethostname()}:{uuid.uuid4().hex[:8]}"
+SINGLE_INSTANCE_LOCK_FILE = Path(tempfile.gettempdir()) / "painel_corte_sincronia_worker.lock"
 
 
 def _ffprobe_duration(path: Path) -> float:
@@ -354,9 +358,26 @@ def run_job(up: Upstash, job: dict) -> None:
         raise ValueError(f"unknown job type: {job_type}")
 
 
+def _claim_single_instance_lock() -> BinaryIO:
+    """Holding this lock is what guarantees one ad at a time: a second worker
+    window would otherwise run a job in parallel, and its startup sweep would
+    mark the first window's running job as failed. Windows releases it
+    however this process dies, so a crash can't leave a stale lock behind.
+    The caller must keep the returned file open."""
+    lock = SINGLE_INSTANCE_LOCK_FILE.open("a+b")
+    lock.seek(0)
+    try:
+        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        print("Já existe um worker rodando neste PC — feche esta janela e use a outra.")
+        sys.exit(1)
+    return lock
+
+
 def main_loop() -> None:
     url, token = config.upstash_credentials()
     up = Upstash(url, token)
+    instance_lock = _claim_single_instance_lock()  # noqa: F841 — held for the process lifetime
 
     swept = sweep_stale_processing_jobs(up)
     if swept:
@@ -374,21 +395,8 @@ def main_loop() -> None:
         up.set("catalog:capcut_drafts", json.dumps(cat["capcut_drafts"]))
         up.set("catalog:updated_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
 
-    while True:
-        job = claim_job(up, WORKER_ID)
-        if job:
-            push_recent(up, job["id"])
-            print(f"[{job['id']}] iniciando ({job['type']})")
-            try:
-                run_job(up, job)
-                mark_done(up, job)
-                print(f"[{job['id']}] concluído")
-            except Exception as exc:  # noqa: BLE001 — surfaced to the UI, not swallowed silently
-                step = job.get("progress", {}).get("step", job["type"])
-                mark_error(up, job, exc, step)
-                print(f"[{job['id']}] ERRO em '{step}': {exc}")
-            continue
-
+    def refresh_catalog_if_due() -> None:
+        nonlocal last_catalog_push
         # Manual "atualizar" button on the panel sets this key; honored on the
         # next poll (<=10s) instead of waiting for the idle 60s auto-rescan.
         if up.get("catalog:refresh_requested"):
@@ -399,7 +407,33 @@ def main_loop() -> None:
             push_catalog()
             last_catalog_push = time.time()
 
-        time.sleep(config.POLL_INTERVAL_S)
+    while True:
+        # Nothing in here may end the loop: whatever goes wrong with one
+        # job, the catalog or the network, the rest of the queue still runs.
+        try:
+            job = claim_job(up, WORKER_ID)
+            if job:
+                push_recent(up, job["id"])
+                print(f"[{job['id']}] iniciando ({job['type']})")
+                try:
+                    run_job(up, job)
+                    mark_done(up, job)
+                    print(f"[{job['id']}] concluído")
+                # SystemExit: config._require()'s way of reporting a missing key.
+                except (Exception, SystemExit) as exc:  # noqa: BLE001 — surfaced to the UI, not swallowed silently
+                    step = job.get("progress", {}).get("step", job["type"])
+                    mark_error(up, job, exc, step)
+                    print(f"[{job['id']}] ERRO em '{step}': {exc}")
+
+            # Between jobs too, not only when idle: during a long queue the
+            # panel still needs to learn about the folders that just appeared.
+            refresh_catalog_if_due()
+        except Exception as exc:  # noqa: BLE001
+            print(f"erro no loop do worker, continuando: {exc}")
+            job = None
+
+        if not job:
+            time.sleep(config.POLL_INTERVAL_S)
 
 
 if __name__ == "__main__":

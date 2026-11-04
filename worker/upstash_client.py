@@ -4,7 +4,14 @@ Next.js side (via @upstash/redis on Vercel).
 """
 from __future__ import annotations
 
+import time
+
 import requests
+
+# A batch keeps the worker busy for hours, so a brief network drop has to be
+# ridden out here — otherwise one 10s timeout fails the ad in progress, or
+# kills the worker and strands the rest of the queue.
+RETRY_DELAYS_S = (2, 5, 15, 30)
 
 
 class Upstash:
@@ -12,15 +19,26 @@ class Upstash:
         self.url = url.rstrip("/")
         self.token = token
 
-    def cmd(self, *parts):
+    def _post(self, parts):
         resp = requests.post(
             self.url,
             headers={"Authorization": f"Bearer {self.token}"},
             json=list(parts),
             timeout=10,
         )
+        if resp.status_code >= 500:
+            raise requests.ConnectionError(f"Upstash respondeu {resp.status_code}")
         resp.raise_for_status()
         return resp.json()["result"]
+
+    def cmd(self, *parts):
+        for delay in RETRY_DELAYS_S:
+            try:
+                return self._post(parts)
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                print(f"Upstash indisponível ({exc}), tentando de novo em {delay}s...")
+                time.sleep(delay)
+        return self._post(parts)
 
     def get(self, key: str):
         return self.cmd("GET", key)

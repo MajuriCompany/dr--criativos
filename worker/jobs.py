@@ -110,12 +110,14 @@ def push_recent(up: Upstash, job_id: str) -> None:
 def sweep_stale_processing_jobs(up: Upstash) -> int:
     """Run on worker startup: any job still marked 'processing' from a prior
     crashed run gets marked as an error instead of silently resumed (ffmpeg
-    may have left a partial file)."""
+    may have left a partial file). "pending" counts too: that's a job moved
+    to processing whose claim then died on a network error — without this
+    it would just vanish, with its panel row stuck waiting forever."""
     stale_ids = up.lrange("jobs:processing", 0, -1)
     count = 0
     for job_id in stale_ids:
         job = get_job(up, job_id)
-        if job and job.get("status") == "running":
+        if job and job.get("status") in ("pending", "running"):
             job["status"] = "error"
             job["error"] = {
                 "step": job.get("progress", {}).get("step", "?"),

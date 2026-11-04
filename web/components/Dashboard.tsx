@@ -1,65 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useCatalog } from "@/lib/useCatalog";
 import { useJobStatus } from "@/lib/useJobStatus";
+import { useTrackedAds } from "@/lib/useTrackedAds";
 import type { JobType } from "@/lib/jobs";
 import JobStatusPanel from "./JobStatusPanel";
 import AudioFilePicker from "./AudioFilePicker";
-import SubfolderPicker from "./SubfolderPicker";
 import ManageVoices from "./ManageVoices";
-
-const EMOTIONS = ["happy", "sad", "angry", "fearful", "disgusted", "surprised", "calm", "fluent", "whisper"];
-
-// MiniMax t2a_v2's own "language_boost" enum — hints the model at the
-// text's real language instead of letting it guess, which is what this
-// exists for (auto-detect was mis-guessing Spanish as Portuguese, or
-// another language, often enough to be worth exposing this like MiniMax's
-// own plan does). Values are exactly what the API expects.
-const LANGUAGES: { value: string; label: string }[] = [
-  { value: "auto", label: "Automático (detectar sozinho)" },
-  { value: "Portuguese", label: "Português" },
-  { value: "Spanish", label: "Espanhol" },
-  { value: "English", label: "Inglês" },
-  { value: "French", label: "Francês" },
-  { value: "Italian", label: "Italiano" },
-  { value: "German", label: "Alemão" },
-  { value: "Dutch", label: "Holandês" },
-  { value: "Russian", label: "Russo" },
-  { value: "Arabic", label: "Árabe" },
-  { value: "Chinese", label: "Chinês" },
-  { value: "Chinese,Yue", label: "Chinês (Yue/Cantonês)" },
-  { value: "Japanese", label: "Japonês" },
-  { value: "Korean", label: "Coreano" },
-  { value: "Turkish", label: "Turco" },
-  { value: "Ukrainian", label: "Ucraniano" },
-  { value: "Vietnamese", label: "Vietnamita" },
-  { value: "Indonesian", label: "Indonésio" },
-  { value: "Thai", label: "Tailandês" },
-  { value: "Polish", label: "Polonês" },
-  { value: "Romanian", label: "Romeno" },
-  { value: "Greek", label: "Grego" },
-  { value: "Czech", label: "Tcheco" },
-  { value: "Finnish", label: "Finlandês" },
-  { value: "Hindi", label: "Hindi" },
-  { value: "Bulgarian", label: "Búlgaro" },
-  { value: "Danish", label: "Dinamarquês" },
-  { value: "Hebrew", label: "Hebraico" },
-  { value: "Malay", label: "Malaio" },
-  { value: "Persian", label: "Persa" },
-  { value: "Slovak", label: "Eslovaco" },
-  { value: "Swedish", label: "Sueco" },
-  { value: "Croatian", label: "Croata" },
-  { value: "Filipino", label: "Filipino" },
-  { value: "Hungarian", label: "Húngaro" },
-  { value: "Norwegian", label: "Norueguês" },
-  { value: "Slovenian", label: "Esloveno" },
-  { value: "Catalan", label: "Catalão" },
-  { value: "Nynorsk", label: "Norueguês (Nynorsk)" },
-  { value: "Tamil", label: "Tâmil" },
-  { value: "Afrikaans", label: "Africâner" },
-];
+import PipelineBatchForm from "./PipelineBatchForm";
+import BatchQueuePanel from "./BatchQueuePanel";
+import { AdFolderField, EMOTIONS, Field, LANGUAGES, inputClass } from "./formParts";
 
 const TABS: { id: JobType; label: string }[] = [
   { id: "tts", label: "Gerar Áudio" },
@@ -68,30 +20,18 @@ const TABS: { id: JobType; label: string }[] = [
   { id: "pipeline", label: "Fluxo Completo" },
 ];
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="block">
-      <span className="mb-1.5 block text-xs font-semibold tracking-wide text-slate-400">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-const inputClass =
-  "w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none transition focus:border-orange-500 focus:ring-4 focus:ring-orange-500/20";
-
 export default function Dashboard() {
   const router = useRouter();
   const catalog = useCatalog();
   const [tab, setTab] = useState<JobType>("tts");
   const [jobId, setJobId] = useState<string | null>(null);
   const job = useJobStatus(jobId);
+  const tracked = useTrackedAds();
 
   const [adFolder, setAdFolder] = useState("");
   const [newAdFolder, setNewAdFolder] = useState(false);
   const [expertFolder, setExpertFolder] = useState("");
   const [audioFilename, setAudioFilename] = useState("");
-  const [pipelineSubfolder, setPipelineSubfolder] = useState("");
   const [ttsFilename, setTtsFilename] = useState("");
   const [text, setText] = useState("");
   const [voiceId, setVoiceId] = useState("");
@@ -109,12 +49,20 @@ export default function Dashboard() {
   const effectiveAdFolder = newAdFolder ? adFolder.trim() : adFolder;
   const audioTreeInFolder = catalog.ad_tree[effectiveAdFolder] ?? { files: [], dirs: {} };
 
+  // An ad that just finished is a new folder on disk: re-read what the worker
+  // last reported, so the batch form's "pasta já existe" warning sees it.
+  const finishedAds = tracked.ads.filter((ad) => ad.status === "done" || ad.status === "error").length;
+  const { reload: reloadCatalog } = catalog;
+  useEffect(() => {
+    if (finishedAds > 0) reloadCatalog();
+  }, [finishedAds, reloadCatalog]);
+
   async function submit(tabType: JobType) {
     setSubmitting(true);
     try {
       // "Cortar Silêncio" tab submits as "cut_and_sync" (not the plain
       // "cut_silence" job) when the user opted in to also sync right
-      // after cutting — same underlying two steps as "Fluxo Completo",
+      // after cutting — same underlying two steps as the batch "pipeline" job,
       // just skipping the TTS step since the audio already exists.
       // "Sincronizar" tab submits as "sync_from_capcut" instead of "sync"
       // when syncing straight onto audio already cut inside an existing
@@ -136,20 +84,17 @@ export default function Dashboard() {
         if (type === "cut_silence" || type === "sync" || combinedCutSync) {
           params.audio_filename = audioFilename;
         }
-        if (type === "tts" || type === "pipeline") {
+        if (type === "tts") {
           params.tts = { text, voice_id: voiceId, speed, emotion, language_boost: language, filename: ttsFilename.trim() };
         }
-        if (type === "sync" || type === "pipeline" || combinedCutSync) {
+        if (type === "sync" || combinedCutSync) {
           params.expert_folder = expertFolder;
         }
-        if (type === "pipeline" || combinedCutSync) {
+        if (combinedCutSync) {
           params.generate_capcut_draft = generateCapcutDraft;
           if (generateCapcutDraft && capcutMode === "append") {
             params.capcut_append_to = capcutAppendTo;
           }
-        }
-        if (type === "pipeline") {
-          params.subfolder = pipelineSubfolder.trim();
         }
       }
 
@@ -171,10 +116,10 @@ export default function Dashboard() {
   }
 
   const syncFromCapcutMode = tab === "sync" && syncSource === "capcut";
-  const needsTts = tab === "tts" || tab === "pipeline";
-  const needsExpert = tab === "sync" || tab === "pipeline" || (tab === "cut_silence" && cutAlsoSync);
+  const needsTts = tab === "tts";
+  const needsExpert = tab === "sync" || (tab === "cut_silence" && cutAlsoSync);
   const needsAudioFilename = tab === "cut_silence" || (tab === "sync" && syncSource === "audio");
-  const showsCapcutOptions = tab === "pipeline" || (tab === "cut_silence" && cutAlsoSync);
+  const showsCapcutOptions = tab === "cut_silence" && cutAlsoSync;
   const canSubmit = syncFromCapcutMode
     ? !!syncCapcutDraft && !!expertFolder
     : !!effectiveAdFolder &&
@@ -238,6 +183,11 @@ export default function Dashboard() {
           ))}
         </div>
 
+      <div className={tab === "pipeline" ? "" : "hidden"}>
+        <PipelineBatchForm catalog={catalog} trackedAds={tracked.ads} onSent={tracked.refresh} />
+      </div>
+
+      {tab !== "pipeline" && (
       <div className="space-y-3">
         {tab === "sync" && (
           <div className="flex gap-3 text-xs text-slate-400">
@@ -287,56 +237,13 @@ export default function Dashboard() {
         )}
 
         {!syncFromCapcutMode && (
-          <Field label="Pasta do anúncio">
-            <div className="flex gap-2">
-              {!newAdFolder ? (
-                <select
-                  value={adFolder}
-                  onChange={(e) => setAdFolder(e.target.value)}
-                  className={inputClass}
-                >
-                  <option value="">selecione...</option>
-                  {catalog.ads.map((a) => (
-                    <option key={a} value={a}>
-                      {a}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  value={adFolder}
-                  onChange={(e) => setAdFolder(e.target.value)}
-                  placeholder="ex. ad03"
-                  className={inputClass}
-                />
-              )}
-              <button
-                type="button"
-                onClick={() => setNewAdFolder((v) => !v)}
-                className="whitespace-nowrap rounded-lg border border-slate-700 px-2 text-xs text-slate-400 transition hover:bg-slate-800"
-              >
-                {newAdFolder ? "escolher existente" : "nova pasta"}
-              </button>
-            </div>
-          </Field>
-        )}
-
-        {tab === "pipeline" && (
-          <Field label="Subpasta de destino (opcional)">
-            {effectiveAdFolder ? (
-              <SubfolderPicker
-                tree={audioTreeInFolder}
-                value={pipelineSubfolder}
-                onChange={setPipelineSubfolder}
-              />
-            ) : (
-              <p className="text-xs text-slate-500">escolha a pasta do anúncio primeiro</p>
-            )}
-            <p className="mt-1 text-xs text-slate-500">
-              O áudio gerado, o cortado ({"{nome}"}_CORTADO) e o vídeo sincronizado
-              ({"{nome}"}_SINCRONIZADO) caem todos direto aqui dentro.
-            </p>
-          </Field>
+          <AdFolderField
+            ads={catalog.ads}
+            value={adFolder}
+            onChange={setAdFolder}
+            isNew={newAdFolder}
+            onToggleNew={() => setNewAdFolder((v) => !v)}
+          />
         )}
 
         {needsAudioFilename && (
@@ -521,9 +428,11 @@ export default function Dashboard() {
           {submitting ? "Enviando..." : "Executar"}
         </button>
       </div>
+      )}
       </div>
 
       <JobStatusPanel job={job} />
+      {tab === "pipeline" && <BatchQueuePanel ads={tracked.ads} onChanged={tracked.refresh} />}
     </div>
   );
 }

@@ -11,6 +11,7 @@ export interface JobParams {
   generate_capcut_draft?: boolean;
   capcut_append_to?: string;
   capcut_draft_name?: string;
+  ad_name?: string;
   tts?: {
     text: string;
     voice_id: string;
@@ -68,4 +69,121 @@ export async function listRecentJobs(): Promise<Job[]> {
   const ids = await redis.lrange("jobs:recent", 0, RECENT_CAP - 1);
   const jobs = await Promise.all(ids.map((id) => getJob(id)));
   return jobs.filter((j): j is Job => j !== null);
+}
+
+// Ads sent through the Fluxo Completo batch form, oldest first. Separate from
+// jobs:recent because that one only gets an ID when the worker claims it (so
+// nothing still waiting would show) and is capped at 20.
+const TRACKED_KEY = "jobs:tracked";
+const FINISHED_TO_KEEP = 20;
+
+export interface TrackedAd {
+  id: string;
+  name: string;
+  folder: string;
+  status: JobStatus;
+  position: number | null;
+  progress: Job["progress"] | null;
+  artifacts: string[];
+  error: Job["error"] | null;
+}
+
+function parseJob(raw: string | Job | null): Job | null {
+  if (!raw) return null;
+  return typeof raw === "string" ? (JSON.parse(raw) as Job) : raw;
+}
+
+async function getJobs(ids: string[]): Promise<(Job | null)[]> {
+  if (ids.length === 0) return [];
+  const raws = await redis.mget<(string | Job | null)[]>(...ids.map((id) => `job:${id}`));
+  return raws.map(parseJob);
+}
+
+// One RPUSH for the whole list: the batch stays in form order and contiguous
+// in the queue, and a batch sent later can only land after it.
+export async function createPipelineBatch(paramsList: JobParams[]): Promise<void> {
+  const jobs: Job[] = paramsList.map((params) => ({
+    id: newJobId(),
+    type: "pipeline",
+    status: "pending",
+    created_at: new Date().toISOString(),
+    params,
+  }));
+  await redis.mset(Object.fromEntries(jobs.map((job) => [`job:${job.id}`, JSON.stringify(job)])));
+
+  const ids = jobs.map((job) => job.id);
+  const tx = redis.multi();
+  tx.rpush("jobs:queue", ...ids);
+  tx.rpush(TRACKED_KEY, ...ids);
+  await tx.exec();
+
+  // The jobs are already queued, so a failure here must not read as a failed
+  // send — that would invite sending the whole batch a second time.
+  await pruneTrackedAds().catch(() => {});
+}
+
+async function pruneTrackedAds(): Promise<void> {
+  const ids = await redis.lrange(TRACKED_KEY, 0, -1);
+  const jobs = await getJobs(ids);
+  const finished = ids.filter((_, i) => {
+    const status = jobs[i]?.status;
+    return status !== "pending" && status !== "running";
+  });
+  const excess = finished.slice(0, Math.max(0, finished.length - FINISHED_TO_KEEP));
+  if (excess.length === 0) return;
+  const pipe = redis.pipeline();
+  for (const id of excess) pipe.lrem(TRACKED_KEY, 0, id);
+  await pipe.exec();
+}
+
+export async function listTrackedAds(): Promise<TrackedAd[]> {
+  const [ids, queue] = await Promise.all([
+    redis.lrange(TRACKED_KEY, 0, -1),
+    redis.lrange("jobs:queue", 0, -1),
+  ]);
+  const jobs = await getJobs(ids);
+  const ads: TrackedAd[] = [];
+  for (const job of jobs) {
+    if (!job) continue;
+    const position = queue.indexOf(job.id);
+    ads.push({
+      id: job.id,
+      name: job.params.ad_name ?? job.params.tts?.filename ?? job.id,
+      folder: [job.params.ad_folder, job.params.subfolder].filter(Boolean).join("/"),
+      status: job.status,
+      position: position >= 0 ? position + 1 : null,
+      progress: job.progress ?? null,
+      artifacts: job.result?.artifacts ?? [],
+      error: job.error ?? null,
+    });
+  }
+  return ads;
+}
+
+export type RetryResult = "ok" | "not_found" | "not_failed";
+
+// Same job ID back at the end of the queue, so its row stays in place. The
+// NX lock stops a double click from queueing it twice.
+export async function retryPipelineJob(id: string): Promise<RetryResult> {
+  const lock = `job:${id}:retry`;
+  const acquired = await redis.set(lock, "1", { nx: true, ex: 30 });
+  if (!acquired) return "not_failed";
+  try {
+    const job = await getJob(id);
+    if (!job) return "not_found";
+    if (job.status !== "error" || job.type !== "pipeline") return "not_failed";
+
+    const fresh: Job = { ...job, status: "pending", updated_at: new Date().toISOString() };
+    delete fresh.error;
+    delete fresh.result;
+    delete fresh.progress;
+
+    const tx = redis.multi();
+    tx.set(`job:${id}`, JSON.stringify(fresh));
+    tx.rpush("jobs:queue", id);
+    await tx.exec();
+    return "ok";
+  } finally {
+    await redis.del(lock);
+  }
 }
