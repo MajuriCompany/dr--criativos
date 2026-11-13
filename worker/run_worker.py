@@ -97,13 +97,18 @@ def run_tts_step(up: Upstash, job: dict, ad_dir: Path) -> Path:
 def run_cut_silence_step(up: Upstash, job: dict, ad_dir: Path, source_audio: Path,
                           base_name: str | None = None,
                           publish_final_as: Path | None = None,
-                          voice_id: str | None = None) -> dict:
+                          voice_id: str | None = None,
+                          language_boost: str | None = None) -> dict:
     base_name = base_name or source_audio.stem
     report_progress(up, job, "cut_silence", "transcrevendo áudio...")
     edit_dir = ad_dir / "edit"
     edit_dir.mkdir(parents=True, exist_ok=True)
+    # language_boost: only known in the pipeline flow (same as voice_id) —
+    # the language the TTS step was told to speak, so Scribe doesn't have
+    # to guess it. None/"auto" keeps Scribe's auto-detect.
     transcript_path = transcribe.transcribe_one(
         source_audio, edit_dir, config.elevenlabs_api_key(), cache_key=base_name,
+        language=transcribe.scribe_language_for(language_boost),
     )
 
     report_progress(up, job, "cut_silence", "cortando silêncio...")
@@ -346,6 +351,7 @@ def run_job(up: Upstash, job: dict) -> None:
             up, job, output_dir, raw_tts, base_name,
             publish_final_as=output_dir / f"{base_name}_CORTADO.mp3",
             voice_id=params["tts"]["voice_id"],
+            language_boost=params["tts"].get("language_boost"),
         )
         run_sync_step(up, job, output_dir, params["expert_folder"],
                       cut_result["sentences_json"], cut_result["final_mp3"],
