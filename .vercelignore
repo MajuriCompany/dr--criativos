@@ -1,0 +1,10 @@
+# Only web/ is deployed (the project's Root Directory). Never upload the
+# local worker or any env file: they hold API keys, and production env
+# vars come from the Vercel project settings.
+/worker
+.env
+.env.*
+**/.env
+**/.env.*
+**/node_modules
+**/.next
