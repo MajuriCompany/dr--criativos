@@ -80,6 +80,35 @@ def _base_name_for_rel_path(rel: str) -> str:
     return _sanitize_filename(flat, "audio")
 
 
+_CUT_SUFFIX = "_CORTADO"
+
+
+def _clean_stem(audio: Path) -> str:
+    """'AD14_CORTADO' -> 'AD14': picking the already-cut copy should reuse
+    (and name outputs after) the original audio's cut."""
+    stem = audio.stem
+    return stem[: -len(_CUT_SUFFIX)] if stem.endswith(_CUT_SUFFIX) and len(stem) > len(_CUT_SUFFIX) else stem
+
+
+def _find_existing_cut(ad_dir: Path, rel: str) -> tuple[Path, Path, Path] | None:
+    """Cut results live in one of two places: <ad>/edit/<flattened rel> (Cortar
+    Silêncio tab) or <audio's folder>/edit/<stem> (Fluxo Completo, and the
+    Sincronizar queue). Checks both, so a queued sync reuses a cut instead of
+    paying ElevenLabs to transcribe again. A cut older than its audio is
+    ignored (the audio was regenerated under the same name since)."""
+    source = ad_dir / rel
+    candidates = [(ad_dir, _base_name_for_rel_path(rel)), (source.parent, source.stem),
+                  (source.parent, _clean_stem(source))]
+    for folder, base in candidates:
+        final_mp3, sentences_json, kept_ranges_json = catalog.resolve_cut_result(folder, base)
+        if not (final_mp3.exists() and sentences_json.exists()):
+            continue
+        if source.exists() and final_mp3.stat().st_mtime < source.stat().st_mtime:
+            continue
+        return final_mp3, sentences_json, kept_ranges_json
+    return None
+
+
 def run_tts_step(up: Upstash, job: dict, ad_dir: Path) -> Path:
     p = job["params"]["tts"]
     report_progress(up, job, "tts", "gerando áudio via MiniMax...")
@@ -303,15 +332,33 @@ def run_job(up: Upstash, job: dict) -> None:
 
     elif job_type == "sync":
         rel = params["audio_filename"]
+        source_audio = ad_dir / rel
         base_name = _base_name_for_rel_path(rel)
-        final_mp3, sentences_json, kept_ranges_json = catalog.resolve_cut_result(ad_dir, base_name)
-        if not (final_mp3.exists() and sentences_json.exists()):
+        # batch: sent by the Sincronizar queue (several audios, often from the
+        # same folder) — so the video can't use the shared
+        # final_sincronizado.mp4 name, and an audio never cut gets cut here
+        # instead of failing the whole queue item. Like the Fluxo Completo
+        # batch, it skips the CapCut draft.
+        batch = bool(params.get("batch"))
+        found = _find_existing_cut(ad_dir, rel)
+        if found:
+            final_mp3, sentences_json, kept_ranges_json = found
+        elif not batch:
+            _, sentences_json, _ = catalog.resolve_cut_result(ad_dir, base_name)
             raise FileNotFoundError(
                 f"esse áudio ainda não foi cortado — rode \"Cortar Silêncio\" nele primeiro "
                 f"(esperava encontrar {sentences_json.name} em edit/)"
             )
+        else:
+            # Cut next to the audio, same layout as Fluxo Completo, so a later
+            # sync of this audio finds it via _find_existing_cut.
+            cut = run_cut_silence_step(up, job, source_audio.parent, source_audio, _clean_stem(source_audio))
+            final_mp3, sentences_json, kept_ranges_json = cut["final_mp3"], cut["sentences_json"], cut["kept_ranges_json"]
+        out_video = source_audio.parent / f"{_clean_stem(source_audio)}_SINCRONIZADO.mp4"
         run_sync_step(up, job, ad_dir, params["expert_folder"], sentences_json, final_mp3,
-                      kept_ranges_json, base_name, ad_dir / rel)
+                      kept_ranges_json, base_name, source_audio,
+                      out_video_override=out_video if batch else None,
+                      generate_draft=not batch)
 
     elif job_type == "sync_from_capcut":
         run_sync_from_capcut_step(up, job, params["capcut_draft_name"], params["expert_folder"])

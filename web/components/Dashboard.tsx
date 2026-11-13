@@ -11,6 +11,7 @@ import AudioFilePicker from "./AudioFilePicker";
 import ManageVoices from "./ManageVoices";
 import PipelineBatchForm from "./PipelineBatchForm";
 import BatchQueuePanel from "./BatchQueuePanel";
+import SyncBatchForm from "./SyncBatchForm";
 import { AdFolderField, EMOTIONS, Field, LANGUAGES, inputClass } from "./formParts";
 
 const TABS: { id: JobType; label: string }[] = [
@@ -116,9 +117,12 @@ export default function Dashboard() {
   }
 
   const syncFromCapcutMode = tab === "sync" && syncSource === "capcut";
+  // "Áudio do painel" syncs go through the queue form (SyncBatchForm), which
+  // has its own fields and button.
+  const syncBatchMode = tab === "sync" && syncSource === "audio";
   const needsTts = tab === "tts";
-  const needsExpert = tab === "sync" || (tab === "cut_silence" && cutAlsoSync);
-  const needsAudioFilename = tab === "cut_silence" || (tab === "sync" && syncSource === "audio");
+  const needsExpert = syncFromCapcutMode || (tab === "cut_silence" && cutAlsoSync);
+  const needsAudioFilename = tab === "cut_silence";
   const showsCapcutOptions = tab === "cut_silence" && cutAlsoSync;
   const canSubmit = syncFromCapcutMode
     ? !!syncCapcutDraft && !!expertFolder
@@ -236,7 +240,9 @@ export default function Dashboard() {
           </Field>
         )}
 
-        {!syncFromCapcutMode && (
+        {syncBatchMode && <SyncBatchForm catalog={catalog} trackedAds={tracked.ads} onSent={tracked.refresh} />}
+
+        {!syncFromCapcutMode && !syncBatchMode && (
           <AdFolderField
             ads={catalog.ads}
             value={adFolder}
@@ -247,7 +253,7 @@ export default function Dashboard() {
         )}
 
         {needsAudioFilename && (
-          <Field label={tab === "sync" ? "Áudio a sincronizar" : "Arquivo de áudio a cortar"}>
+          <Field label="Arquivo de áudio a cortar">
             {effectiveAdFolder ? (
               <AudioFilePicker
                 tree={audioTreeInFolder}
@@ -256,12 +262,6 @@ export default function Dashboard() {
               />
             ) : (
               <p className="text-xs text-slate-500">escolha a pasta do anúncio primeiro</p>
-            )}
-            {tab === "sync" && (
-              <p className="mt-1 text-xs text-slate-500">
-                Se esse áudio ainda não foi cortado, o sistema corta o silêncio automaticamente
-                antes de sincronizar. Se já foi cortado antes, reaproveita o corte existente.
-              </p>
             )}
           </Field>
         )}
@@ -420,19 +420,21 @@ export default function Dashboard() {
           </div>
         )}
 
-        <button
-          onClick={() => submit(tab)}
-          disabled={!canSubmit || submitting}
-          className="w-full rounded-lg bg-orange-600 px-3 py-2.5 text-sm font-medium text-white transition hover:bg-orange-500 disabled:opacity-50"
-        >
-          {submitting ? "Enviando..." : "Executar"}
-        </button>
+        {!syncBatchMode && (
+          <button
+            onClick={() => submit(tab)}
+            disabled={!canSubmit || submitting}
+            className="w-full rounded-lg bg-orange-600 px-3 py-2.5 text-sm font-medium text-white transition hover:bg-orange-500 disabled:opacity-50"
+          >
+            {submitting ? "Enviando..." : "Executar"}
+          </button>
+        )}
       </div>
       )}
       </div>
 
       <JobStatusPanel job={job} />
-      {tab === "pipeline" && <BatchQueuePanel ads={tracked.ads} onChanged={tracked.refresh} />}
+      {(tab === "pipeline" || tab === "sync") && <BatchQueuePanel ads={tracked.ads} onChanged={tracked.refresh} />}
     </div>
   );
 }

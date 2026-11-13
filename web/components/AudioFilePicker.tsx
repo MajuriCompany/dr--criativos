@@ -5,14 +5,18 @@ import type { AudioTreeNode } from "@/lib/useCatalog";
 
 const EMPTY_NODE: AudioTreeNode = { files: [], dirs: {} };
 
+// isSelected: multi-select mode (Sincronizar queue) — clicking a file calls
+// onChange to toggle it, and every file it reports true for stays highlighted.
 export default function AudioFilePicker({
   tree,
   value,
   onChange,
+  isSelected,
 }: {
   tree: AudioTreeNode;
   value: string;
   onChange: (path: string) => void;
+  isSelected?: (path: string) => boolean;
 }) {
   const [crumbs, setCrumbs] = useState<string[]>([]);
 
@@ -71,7 +75,7 @@ export default function AudioFilePicker({
               ))}
               {fileNames.map((f) => {
                 const fullPath = [...crumbs.slice(0, i), f].join("/");
-                const selected = fullPath === value;
+                const selected = isSelected ? isSelected(fullPath) : fullPath === value;
                 return (
                   <button
                     key={f}
@@ -84,7 +88,7 @@ export default function AudioFilePicker({
                         : "text-slate-200 hover:bg-slate-800"
                     }`}
                   >
-                    🎵 {f}
+                    {isSelected && selected ? "✓" : "🎵"} {f}
                   </button>
                 );
               })}
@@ -93,7 +97,7 @@ export default function AudioFilePicker({
         })}
       </div>
 
-      {value && <p className="text-xs text-slate-500">selecionado: {value}</p>}
+      {value && !isSelected && <p className="text-xs text-slate-500">selecionado: {value}</p>}
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { retryPipelineJob } from "@/lib/jobs";
+import { retryTrackedJob } from "@/lib/jobs";
 import { requireSession } from "@/lib/auth";
 
 export async function POST(
@@ -10,7 +10,7 @@ export async function POST(
   if (unauthorized) return unauthorized;
 
   const { id } = await params;
-  const result = await retryPipelineJob(id);
+  const result = await retryTrackedJob(id);
   if (result === "not_found") {
     return NextResponse.json({ error: "job não encontrado" }, { status: 404 });
   }

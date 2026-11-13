@@ -1,4 +1,5 @@
 import { redis } from "./upstash";
+import { audioDir } from "./syncBatch";
 
 export type JobType = "tts" | "cut_silence" | "sync" | "cut_and_sync" | "sync_from_capcut" | "pipeline" | "add_voice" | "delete_voice";
 export type JobStatus = "pending" | "running" | "done" | "error";
@@ -12,6 +13,10 @@ export interface JobParams {
   capcut_append_to?: string;
   capcut_draft_name?: string;
   ad_name?: string;
+  // Sent by the Sincronizar queue: the worker cuts the audio first if it
+  // was never cut, names the video {audio}_SINCRONIZADO.mp4 next to the
+  // audio (instead of the shared final_sincronizado.mp4) and skips CapCut.
+  batch?: boolean;
   tts?: {
     text: string;
     voice_id: string;
@@ -71,14 +76,18 @@ export async function listRecentJobs(): Promise<Job[]> {
   return jobs.filter((j): j is Job => j !== null);
 }
 
-// Ads sent through the Fluxo Completo batch form, oldest first. Separate from
-// jobs:recent because that one only gets an ID when the worker claims it (so
-// nothing still waiting would show) and is capped at 20.
+// Jobs sent through a batch form (Fluxo Completo or Sincronizar), oldest
+// first. Separate from jobs:recent because that one only gets an ID when the
+// worker claims it (so nothing still waiting would show) and is capped at 20.
 const TRACKED_KEY = "jobs:tracked";
 const FINISHED_TO_KEEP = 20;
 
+export type TrackedJobType = "pipeline" | "sync";
+const TRACKED_TYPES: JobType[] = ["pipeline", "sync"];
+
 export interface TrackedAd {
   id: string;
+  type: JobType;
   name: string;
   folder: string;
   status: JobStatus;
@@ -101,10 +110,10 @@ async function getJobs(ids: string[]): Promise<(Job | null)[]> {
 
 // One RPUSH for the whole list: the batch stays in form order and contiguous
 // in the queue, and a batch sent later can only land after it.
-export async function createPipelineBatch(paramsList: JobParams[]): Promise<void> {
+export async function createTrackedBatch(type: TrackedJobType, paramsList: JobParams[]): Promise<void> {
   const jobs: Job[] = paramsList.map((params) => ({
     id: newJobId(),
-    type: "pipeline",
+    type,
     status: "pending",
     created_at: new Date().toISOString(),
     params,
@@ -148,8 +157,12 @@ export async function listTrackedAds(): Promise<TrackedAd[]> {
     const position = queue.indexOf(job.id);
     ads.push({
       id: job.id,
+      type: job.type,
       name: job.params.ad_name ?? job.params.tts?.filename ?? job.id,
-      folder: [job.params.ad_folder, job.params.subfolder].filter(Boolean).join("/"),
+      // A sync job has no subfolder: its output lands next to the audio.
+      folder: [job.params.ad_folder, job.params.subfolder ?? audioDir(job.params.audio_filename ?? "")]
+        .filter(Boolean)
+        .join("/"),
       status: job.status,
       position: position >= 0 ? position + 1 : null,
       progress: job.progress ?? null,
@@ -164,14 +177,14 @@ export type RetryResult = "ok" | "not_found" | "not_failed";
 
 // Same job ID back at the end of the queue, so its row stays in place. The
 // NX lock stops a double click from queueing it twice.
-export async function retryPipelineJob(id: string): Promise<RetryResult> {
+export async function retryTrackedJob(id: string): Promise<RetryResult> {
   const lock = `job:${id}:retry`;
   const acquired = await redis.set(lock, "1", { nx: true, ex: 30 });
   if (!acquired) return "not_failed";
   try {
     const job = await getJob(id);
     if (!job) return "not_found";
-    if (job.status !== "error" || job.type !== "pipeline") return "not_failed";
+    if (job.status !== "error" || !TRACKED_TYPES.includes(job.type)) return "not_failed";
 
     const fresh: Job = { ...job, status: "pending", updated_at: new Date().toISOString() };
     delete fresh.error;

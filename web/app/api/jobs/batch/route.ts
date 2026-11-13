@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createPipelineBatch, listTrackedAds, JobParams } from "@/lib/jobs";
+import { createTrackedBatch, listTrackedAds, JobParams } from "@/lib/jobs";
 import { requireSession } from "@/lib/auth";
 import { adFileStem, adFolderKey, adFolderName, adNameProblem, destinationProblem } from "@/lib/adNames";
 
@@ -66,7 +66,7 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  await createPipelineBatch(paramsList);
+  await createTrackedBatch("pipeline", paramsList);
   return NextResponse.json({ ok: true, count: paramsList.length });
 }
 

@@ -4,11 +4,22 @@ import { useState } from "react";
 import type { TrackedAd } from "@/lib/jobs";
 import { STATUS_BG, STATUS_BORDER, STATUS_COLOR } from "./JobStatusPanel";
 
-const STEP_LABEL: Record<string, string> = {
+const PIPELINE_STEP_LABEL: Record<string, string> = {
   tts: "Etapa 1 de 3: gerar áudio",
   cut_silence: "Etapa 2 de 3: cortar silêncio",
   sync: "Etapa 3 de 3: sincronizar",
 };
+
+// A queued sync only cuts when the audio was never cut, so no "1 de 2" here.
+const SYNC_STEP_LABEL: Record<string, string> = {
+  cut_silence: "Cortando o silêncio",
+  sync: "Sincronizando",
+};
+
+function stepLabel(ad: TrackedAd, step: string): string {
+  const labels = ad.type === "sync" ? SYNC_STEP_LABEL : PIPELINE_STEP_LABEL;
+  return labels[step] ?? step;
+}
 
 const GENERIC_ERROR_PREFIX = "Erro inesperado";
 
@@ -17,15 +28,13 @@ const STATUS_RANK: Record<TrackedAd["status"], number> = { running: 0, pending: 
 function statusText(ad: TrackedAd): string {
   if (ad.status === "done") return "Pronto";
   if (ad.status === "error") {
-    const step = ad.error?.step ?? "";
-    return `Falhou — ${STEP_LABEL[step] ?? step}`;
+    return `Falhou — ${stepLabel(ad, ad.error?.step ?? "")}`;
   }
   if (ad.status === "pending") {
     return ad.position ? `Na fila — posição ${ad.position}` : "Iniciando...";
   }
   if (!ad.progress) return "Iniciando...";
-  const step = STEP_LABEL[ad.progress.step] ?? ad.progress.step;
-  return `${step} — ${ad.progress.message}`;
+  return `${stepLabel(ad, ad.progress.step)} — ${ad.progress.message}`;
 }
 
 // The worker only has friendly text for a few known errors. For everything
@@ -62,7 +71,10 @@ function AdRow({ ad, onRetried }: { ad: TrackedAd; onRetried: () => void }) {
 
   return (
     <li className={`rounded-lg border ${STATUS_BORDER[ad.status]} ${STATUS_BG[ad.status]} p-3`}>
-      <p className="font-medium text-slate-100">{ad.name}</p>
+      <p className="font-medium text-slate-100">
+        {ad.name}
+        {ad.type === "sync" && <span className="ml-2 text-xs font-normal text-slate-500">sincronizar</span>}
+      </p>
       <p className={`text-xs ${STATUS_COLOR[ad.status]}`}>{statusText(ad)}</p>
 
       {ad.status === "done" && (
@@ -112,7 +124,7 @@ export default function BatchQueuePanel({ ads, onChanged }: { ads: TrackedAd[]; 
 
   return (
     <div className="mt-4 rounded-2xl border border-slate-800 bg-slate-900 p-4 text-sm">
-      <p className="mb-3 text-xs font-semibold tracking-wide text-slate-400">Fila de anúncios</p>
+      <p className="mb-3 text-xs font-semibold tracking-wide text-slate-400">Fila</p>
       <ul className="space-y-2">
         {sorted.map((ad) => (
           <AdRow key={ad.id} ad={ad} onRetried={onChanged} />
