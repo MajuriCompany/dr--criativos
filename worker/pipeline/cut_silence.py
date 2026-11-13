@@ -595,7 +595,8 @@ def cut_silence(
         seg_paths.append(out_path)
 
     concat_list = edit_dir / "_concat.txt"
-    concat_list.write_text("".join(f"file '{p.resolve()}'\n" for p in seg_paths))
+    # ffmpeg reads concat lists as UTF-8; the Windows default (cp1252) breaks accented paths.
+    concat_list.write_text("".join(f"file '{p.resolve()}'\n" for p in seg_paths), encoding="utf-8")
     base_wav = edit_dir / "base.wav"
     subprocess.run(
         ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", str(base_wav)],

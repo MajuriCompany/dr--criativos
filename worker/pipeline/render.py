@@ -41,7 +41,8 @@ def render_video(edl: dict, work_dir: Path, out_video_path: Path, fps: int = 30)
         seg_paths.append(out_path)
 
     concat_list = work_dir / "_concat_video.txt"
-    concat_list.write_text("".join(f"file '{p.resolve()}'\n" for p in seg_paths))
+    # ffmpeg reads concat lists as UTF-8; the Windows default (cp1252) breaks accented paths.
+    concat_list.write_text("".join(f"file '{p.resolve()}'\n" for p in seg_paths), encoding="utf-8")
     base_video = work_dir / "base_video.mp4"
     subprocess.run(
         ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", str(base_video)],
