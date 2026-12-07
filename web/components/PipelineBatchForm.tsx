@@ -8,6 +8,7 @@ import { adFileStem, adFolderKey, adFolderName, adNameProblem, destinationProble
 import { AdFolderField, EMOTIONS, Field, LANGUAGES, inputClass } from "./formParts";
 import ManageVoices from "./ManageVoices";
 import SubfolderPicker from "./SubfolderPicker";
+import ScriptSplitter, { partName } from "./ScriptSplitter";
 
 interface AdSettings {
   voiceId: string;
@@ -172,6 +173,22 @@ export default function PipelineBatchForm({
     });
   }
 
+  // One card per part, after any card already filled in (empty ones are
+  // dropped). Every part follows ad 1's voice/expert — chosen before or after.
+  function addParts(baseName: string, parts: string[]) {
+    setCards((prev) => {
+      const firstOwn = prev[0].settings;
+      const kept = prev.filter((c) => c.name.trim() || c.text.trim());
+      const added = parts.map((text, i) => ({ ...newCard(firstOwn, true), name: partName(baseName, i), text }));
+      const next = [...kept, ...added];
+      // Ad 1 must hold its own settings, since the inheriting cards read them.
+      if (next[0] !== prev[0]) {
+        next[0] = { ...next[0], inherit: false, settings: next[0].inherit ? firstOwn : next[0].settings };
+      }
+      return next;
+    });
+  }
+
   function changeAdFolder(value: string) {
     setAdFolder(value);
     setSubfolder("");
@@ -304,6 +321,8 @@ export default function PipelineBatchForm({
       </Field>
 
       {destProblem && <p className="text-xs text-red-400">{destProblem}</p>}
+
+      <ScriptSplitter onSplit={addParts} />
 
       {cards.map((card, i) => {
         const name = card.name.trim();
