@@ -1,3 +1,6 @@
+import type { Voice } from "@/app/api/catalog/route";
+import { NO_VOICE, isInworldVoice } from "@/lib/voices";
+
 export const EMOTIONS = ["happy", "sad", "angry", "fearful", "disgusted", "surprised", "calm", "fluent", "whisper"];
 
 // MiniMax t2a_v2's own "language_boost" enum — hints the model at the
@@ -58,6 +61,39 @@ export function Field({ label, children }: { label: string; children: React.Reac
       <span className="mb-1.5 block text-xs font-semibold tracking-wide text-slate-400">{label}</span>
       {children}
     </label>
+  );
+}
+
+export function VoiceSelect({
+  voices,
+  value,
+  onChange,
+  noVoiceLabel,
+}: {
+  voices: Voice[];
+  value: string;
+  onChange: (voiceId: string) => void;
+  // Adds an explicit "none of these" choice (NO_VOICE).
+  noVoiceLabel?: string;
+}) {
+  const groups = [
+    { label: "Inworld", voices: voices.filter((v) => isInworldVoice(v.voice_id)) },
+    { label: "MiniMax", voices: voices.filter((v) => !isInworldVoice(v.voice_id)) },
+  ].filter((g) => g.voices.length > 0);
+  return (
+    <select value={value} onChange={(e) => onChange(e.target.value)} className={inputClass}>
+      <option value="">selecione...</option>
+      {noVoiceLabel && <option value={NO_VOICE}>{noVoiceLabel}</option>}
+      {groups.map((g) => (
+        <optgroup key={g.label} label={g.label}>
+          {g.voices.map((v) => (
+            <option key={v.voice_id} value={v.voice_id}>
+              {v.name} ({g.label})
+            </option>
+          ))}
+        </optgroup>
+      ))}
+    </select>
   );
 }
 

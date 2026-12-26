@@ -39,5 +39,5 @@ def minimax_api_key() -> str:
     return _require("MINIMAX_API_KEY")
 
 
-def elevenlabs_api_key() -> str:
-    return _require("ELEVENLABS_API_KEY")
+def inworld_api_key() -> str:
+    return _require("INWORLD_API_KEY")

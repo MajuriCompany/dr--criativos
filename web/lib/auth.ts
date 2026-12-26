@@ -1,6 +1,6 @@
 // Single shared-password gate — no per-user accounts, no signed sessions.
 // Acceptable for this threat model: a small trusted team, everyone shares
-// one login and one MiniMax/ElevenLabs balance. The cookie's value is
+// one login and one MiniMax/Inworld balance. The cookie's value is
 // compared directly against APP_PASSWORD server-side.
 //
 // Auth is checked per-route/per-page (not via a central middleware/proxy.ts)

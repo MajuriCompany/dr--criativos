@@ -276,6 +276,18 @@ VOICE_OVERRIDES: dict[str, dict] = {
         "padding_s": 0.005,
         "lead_in_s": 0.015,
     },
+    # Inworld "Sebastian" (clone IVC, TTS-2 Flash). Tested 2026-12-26 on a
+    # 61-word Spanish sample at speed 1.0: the MiniMax-calibrated default
+    # (-26dB, 10ms trailing pad) clipped decaying word endings and made
+    # every cut sound abrupt. -35dB (in line with the other voices that
+    # showed the same symptom) plus 60ms kept after the word and 40ms
+    # before the next one: 17.86s -> 15.09s, 10 cuts (vs 13.81s / 14 cuts
+    # with the default), judged clearly better by ear.
+    "inworld:fleet-basil-4140__sebastian": {
+        "noise_db": -35.0,
+        "padding_s": 0.06,
+        "lead_in_s": 0.04,
+    },
 }
 
 SENTENCE_END = set(".!?")
@@ -547,7 +559,7 @@ def cut_silence(
 ) -> dict:
     """Cut excess silence from audio_path using the transcript's word timestamps.
 
-    voice_id: the MiniMax voice this audio was generated with, if known —
+    voice_id: the voice this audio was generated with, if known —
     only used to look up VOICE_OVERRIDES; omitting it (or passing a
     voice_id with no override) behaves exactly as before this parameter
     existed.

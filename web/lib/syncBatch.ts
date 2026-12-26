@@ -8,6 +8,8 @@ export interface SyncBatchItem {
 
 export interface SyncBatchRequest {
   expert_folder: string;
+  // Absent: keep each audio's existing cut.
+  cut_voice_id?: string;
   items: SyncBatchItem[];
 }
 

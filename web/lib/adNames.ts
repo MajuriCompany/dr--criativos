@@ -5,8 +5,8 @@
 // Folder names are forced to plain ASCII with no apostrophes on purpose:
 // cut_silence.py and render.py write ffmpeg concat lists in the system
 // encoding (cp1252) inside single quotes, so an accent or apostrophe
-// anywhere in the path fails the cut step — after MiniMax and ElevenLabs
-// were already paid for.
+// anywhere in the path fails the cut step — after the voice
+// was already paid for.
 
 const MAX_NAME_LENGTH = 80;
 const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;

@@ -5,7 +5,8 @@ import type { AudioTreeNode, UseCatalogResult } from "@/lib/useCatalog";
 import type { TrackedAd } from "@/lib/jobs";
 import { syncOutputKey, syncVideoName, type SyncBatchItem, type SyncBatchRequest } from "@/lib/syncBatch";
 import AudioFilePicker from "./AudioFilePicker";
-import { Field, inputClass } from "./formParts";
+import { NO_VOICE } from "@/lib/voices";
+import { Field, VoiceSelect, inputClass } from "./formParts";
 
 const EMPTY_TREE: AudioTreeNode = { files: [], dirs: {} };
 
@@ -24,6 +25,7 @@ export default function SyncBatchForm({
 }) {
   const [adFolder, setAdFolder] = useState("");
   const [expertFolder, setExpertFolder] = useState("");
+  const [cutVoiceId, setCutVoiceId] = useState("");
   // Kept across folder changes, so one send can mix audios from several folders.
   const [items, setItems] = useState<SyncBatchItem[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -48,6 +50,7 @@ export default function SyncBatchForm({
 
   const missing: string[] = [];
   if (items.length === 0) missing.push("os áudios");
+  if (!cutVoiceId) missing.push("a voz do corte");
   if (!expertFolder) missing.push("o expert");
   const canSubmit = missing.length === 0 && !hasCollision;
 
@@ -55,7 +58,11 @@ export default function SyncBatchForm({
     setSubmitting(true);
     setSubmitError("");
     try {
-      const body: SyncBatchRequest = { expert_folder: expertFolder, items };
+      const body: SyncBatchRequest = {
+        expert_folder: expertFolder,
+        ...(cutVoiceId !== NO_VOICE ? { cut_voice_id: cutVoiceId } : {}),
+        items,
+      };
       const res = await fetch("/api/jobs/sync-batch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -101,8 +108,8 @@ export default function SyncBatchForm({
         )}
         <p className="mt-1 text-xs text-slate-500">
           Clique em quantos áudios quiser, inclusive de pastas diferentes. Cada um vira um vídeo{" "}
-          {"{nome}"}_SINCRONIZADO.mp4 na mesma pasta do áudio. Se o áudio ainda não foi cortado, o
-          sistema corta o silêncio antes; se já foi, reaproveita o corte. A fila não cria draft no CapCut.
+          {"{nome}"}_SINCRONIZADO.mp4 na mesma pasta do áudio. A
+          fila não cria draft no CapCut.
         </p>
       </Field>
 
@@ -151,6 +158,20 @@ export default function SyncBatchForm({
           </ul>
         </div>
       )}
+
+      <Field label="Voz do áudio (define o corte)">
+        <VoiceSelect
+          voices={catalog.voices}
+          value={cutVoiceId}
+          onChange={setCutVoiceId}
+          noVoiceLabel="Não refazer o corte (usa o que já existe)"
+        />
+        <p className="mt-1 text-xs text-slate-500">
+          {cutVoiceId === NO_VOICE
+            ? "Usa o corte atual de cada áudio. Se algum ainda não foi cortado, corta no ajuste padrão."
+            : "Refaz o corte a partir do áudio original, com o ajuste dessa voz, e substitui o _CORTADO e o _SINCRONIZADO que já existirem. Vale para todos os áudios selecionados."}
+        </p>
+      </Field>
 
       <Field label="Expert / avatar">
         <select value={expertFolder} onChange={(e) => setExpertFolder(e.target.value)} className={inputClass}>

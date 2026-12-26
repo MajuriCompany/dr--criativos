@@ -11,7 +11,7 @@ export async function POST(req: NextRequest) {
   const unauthorized = await requireSession();
   if (unauthorized) return unauthorized;
 
-  const { expert_folder, items } = (await req.json()) as SyncBatchRequest;
+  const { expert_folder, cut_voice_id, items } = (await req.json()) as SyncBatchRequest;
   const expertFolder = (expert_folder ?? "").trim();
   if (!expertFolder) return badRequest("escolha o expert / avatar");
   if (!Array.isArray(items) || items.length === 0) return badRequest("nenhum áudio selecionado");
@@ -34,6 +34,7 @@ export async function POST(req: NextRequest) {
       expert_folder: expertFolder,
       ad_name: audioStem(item.audio_filename),
       batch: true,
+      ...(cut_voice_id ? { cut_voice_id } : {}),
     });
   }
 

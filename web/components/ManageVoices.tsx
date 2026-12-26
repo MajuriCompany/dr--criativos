@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useJobStatus } from "@/lib/useJobStatus";
 import type { Voice } from "@/app/api/catalog/route";
+import { isInworldVoice } from "@/lib/voices";
 import JobStatusPanel from "./JobStatusPanel";
 
 const inputClass =
@@ -67,6 +68,11 @@ export default function ManageVoices({ voices, onAdded }: { voices: Voice[]; onA
       </button>
       {open && (
         <div className="space-y-3 border-t border-slate-700 p-3">
+          <p className="text-xs text-slate-500">
+            <span className="font-semibold text-slate-400">Inworld:</span> clone (ou exclua) a voz em
+            platform.inworld.ai e clique em &quot;atualizar catálogo&quot; aqui no painel. Ela aparece sozinha na
+            lista, com o nome que você deu lá.
+          </p>
           {voices.length > 0 && (
             <ul className="space-y-1">
               {voices.map((v) => (
@@ -98,13 +104,17 @@ export default function ManageVoices({ voices, onAdded }: { voices: Voice[]; onA
                   ) : (
                     <>
                       <span className="truncate text-slate-200">{v.name}</span>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(v.voice_id)}
-                        className="shrink-0 text-xs text-slate-500 transition hover:text-red-400"
-                      >
-                        excluir
-                      </button>
+                      {isInworldVoice(v.voice_id) ? (
+                        <span className="shrink-0 text-xs text-slate-500">Inworld</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(v.voice_id)}
+                          className="shrink-0 text-xs text-slate-500 transition hover:text-red-400"
+                        >
+                          excluir
+                        </button>
+                      )}
                     </>
                   )}
                 </li>
@@ -131,7 +141,7 @@ export default function ManageVoices({ voices, onAdded }: { voices: Voice[]; onA
               disabled={!name.trim() || !voiceId.trim() || submitting}
               className="rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-orange-500 disabled:opacity-50"
             >
-              {submitting ? "Adicionando..." : "Adicionar voz"}
+              {submitting ? "Adicionando..." : "Adicionar voz MiniMax"}
             </button>
             <p className="text-xs text-slate-500">
               No painel MiniMax: abra a voz em &quot;Voice Mixing&quot;, copie o voice_id ao lado do

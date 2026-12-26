@@ -5,7 +5,8 @@ import type { AudioTreeNode, UseCatalogResult } from "@/lib/useCatalog";
 import type { TrackedAd } from "@/lib/jobs";
 import type { BatchRequest } from "@/app/api/jobs/batch/route";
 import { adFileStem, adFolderKey, adFolderName, adNameProblem, destinationProblem } from "@/lib/adNames";
-import { AdFolderField, EMOTIONS, Field, LANGUAGES, inputClass } from "./formParts";
+import { isInworldVoice, maxSpeed } from "@/lib/voices";
+import { AdFolderField, EMOTIONS, Field, LANGUAGES, VoiceSelect, inputClass } from "./formParts";
 import ManageVoices from "./ManageVoices";
 import SubfolderPicker from "./SubfolderPicker";
 import ScriptSplitter, { partName } from "./ScriptSplitter";
@@ -69,14 +70,11 @@ function SettingsFields({
   return (
     <>
       <Field label="Voz">
-        <select value={value.voiceId} onChange={(e) => onChange({ voiceId: e.target.value })} className={inputClass}>
-          <option value="">selecione...</option>
-          {catalog.voices.map((v) => (
-            <option key={v.voice_id} value={v.voice_id}>
-              {v.name}
-            </option>
-          ))}
-        </select>
+        <VoiceSelect
+          voices={catalog.voices}
+          value={value.voiceId}
+          onChange={(voiceId) => onChange({ voiceId, speed: Math.min(value.speed, maxSpeed(voiceId)) })}
+        />
       </Field>
       {showManageVoices && <ManageVoices voices={catalog.voices} onAdded={() => catalog.refresh()} />}
       <Field label="Idioma do texto">
@@ -93,22 +91,24 @@ function SettingsFields({
           <input
             type="range"
             min={0.5}
-            max={2}
+            max={maxSpeed(value.voiceId)}
             step={0.05}
             value={value.speed}
             onChange={(e) => onChange({ speed: parseFloat(e.target.value) })}
             className="w-full"
           />
         </Field>
-        <Field label="Entonação">
-          <select value={value.emotion} onChange={(e) => onChange({ emotion: e.target.value })} className={inputClass}>
-            {EMOTIONS.map((em) => (
-              <option key={em} value={em}>
-                {em}
-              </option>
-            ))}
-          </select>
-        </Field>
+        {!isInworldVoice(value.voiceId) && (
+          <Field label="Entonação">
+            <select value={value.emotion} onChange={(e) => onChange({ emotion: e.target.value })} className={inputClass}>
+              {EMOTIONS.map((em) => (
+                <option key={em} value={em}>
+                  {em}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
       </div>
       <Field label="Expert / avatar">
         <select
@@ -258,7 +258,7 @@ export default function PipelineBatchForm({
             text: card.text,
             voice_id: s.voiceId,
             speed: s.speed,
-            emotion: s.emotion,
+            emotion: isInworldVoice(s.voiceId) ? "" : s.emotion,
             language_boost: s.language,
             expert_folder: s.expertFolder,
           };
@@ -388,7 +388,9 @@ export default function PipelineBatchForm({
 
             {card.inherit ? (
               <p className="text-xs text-slate-500">
-                {voiceName(s.voiceId)} · {languageName(s.language)} · {s.emotion} · {s.speed.toFixed(2)}x ·{" "}
+                {voiceName(s.voiceId)} · {languageName(s.language)} ·{" "}
+                {isInworldVoice(s.voiceId) ? "" : `${s.emotion} · `}
+                {s.speed.toFixed(2)}x ·{" "}
                 {s.expertFolder || "—"}
               </p>
             ) : (

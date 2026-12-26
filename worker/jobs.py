@@ -62,10 +62,17 @@ def mark_done(up: Upstash, job: dict) -> None:
 
 
 ERROR_HINTS = [
+    (lambda msg: msg.startswith(("Inworld 401", "Inworld 403")),
+     "Chave da Inworld inválida ou sem permissão — verifique o INWORLD_API_KEY no worker/.env."),
+    (lambda msg: msg.startswith("Inworld 404"),
+     "Essa voz não existe mais na Inworld — clique em \"atualizar catálogo\" no painel e escolha outra."),
+    (lambda msg: msg.startswith("Inworld 402")
+     or msg.startswith("Inworld") and any(w in msg.lower() for w in ("credit", "billing", "payment", "quota")),
+     "Crédito da Inworld esgotado — recarregue em platform.inworld.ai/billing."),
+    (lambda msg: msg.startswith("Inworld"),
+     "A Inworld não respondeu direito — espere um pouco e tente de novo (veja os detalhes técnicos)."),
     (lambda msg: "401" in msg or "invalid" in msg.lower() and "minimax" in msg.lower(),
      "Chave da MiniMax inválida ou expirada — verifique o worker/.env."),
-    (lambda msg: "elevenlabs" in msg.lower() and ("quota" in msg.lower() or "429" in msg),
-     "Cota da ElevenLabs esgotada este mês — aguarde o reset ou verifique o painel ElevenLabs."),
     (lambda msg: "ffmpeg" in msg.lower() or "ffprobe" in msg.lower(),
      "Falha ao processar áudio/vídeo — verifique se o arquivo de origem não está corrompido."),
     (lambda msg: "not found" in msg.lower() and ("ad" in msg.lower() or "expert" in msg.lower()),

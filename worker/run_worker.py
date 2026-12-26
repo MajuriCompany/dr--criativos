@@ -25,7 +25,7 @@ from jobs import (add_artifact, claim_job, mark_done, mark_error,
                    push_recent, report_progress, sweep_stale_processing_jobs)
 from pipeline import capcut_draft, catalog, cut_silence as cut_silence_pipeline
 from pipeline import render as render_pipeline
-from pipeline import sync_takes, transcribe, tts
+from pipeline import inworld, sync_takes, transcribe, tts
 from upstash_client import Upstash
 
 WORKER_ID = f"{socket.gethostname()}:{uuid.uuid4().hex[:8]}"
@@ -94,9 +94,11 @@ def _find_existing_cut(ad_dir: Path, rel: str) -> tuple[Path, Path, Path] | None
     """Cut results live in one of two places: <ad>/edit/<flattened rel> (Cortar
     Silêncio tab) or <audio's folder>/edit/<stem> (Fluxo Completo, and the
     Sincronizar queue). Checks both, so a queued sync reuses a cut instead of
-    paying ElevenLabs to transcribe again. A cut older than its audio is
-    ignored (the audio was regenerated under the same name since)."""
+    paying to transcribe again. If both exist the newest wins, so a redone cut
+    is never shadowed by the old one. A cut older than its audio is ignored
+    (the audio was regenerated under the same name since)."""
     source = ad_dir / rel
+    found = []
     candidates = [(ad_dir, _base_name_for_rel_path(rel)), (source.parent, source.stem),
                   (source.parent, _clean_stem(source))]
     for folder, base in candidates:
@@ -105,20 +107,57 @@ def _find_existing_cut(ad_dir: Path, rel: str) -> tuple[Path, Path, Path] | None
             continue
         if source.exists() and final_mp3.stat().st_mtime < source.stat().st_mtime:
             continue
-        return final_mp3, sentences_json, kept_ranges_json
-    return None
+        found.append((final_mp3, sentences_json, kept_ranges_json))
+    return max(found, key=lambda cut: cut[0].stat().st_mtime, default=None)
+
+
+def _uncut_audio(source: Path) -> Path:
+    """The original behind a "_CORTADO" pick. Redoing a cut needs it: what the
+    old cut removed can't be recovered from the cut copy."""
+    if _clean_stem(source) == source.stem:
+        return source
+    for ext in (".mp3", ".wav", ".m4a"):
+        original = source.with_name(_clean_stem(source) + ext)
+        if original.exists():
+            return original
+    raise FileNotFoundError(
+        f"[capcut_draft_erro] para refazer o corte preciso do áudio original, e não achei "
+        f"{_clean_stem(source)} ao lado de {source.name}."
+    )
+
+
+def run_voice_cut_step(up: Upstash, job: dict, source: Path, voice_id: str) -> dict:
+    """Cuts (again) with the settings of the voice the user picked. Same
+    layout as Fluxo Completo, next to the audio, so it replaces that audio's
+    previous cut and reuses its transcript."""
+    audio = _uncut_audio(source)
+    return run_cut_silence_step(
+        up, job, audio.parent, audio, audio.stem,
+        publish_final_as=audio.with_name(f"{audio.stem}{_CUT_SUFFIX}.mp3"),
+        voice_id=voice_id,
+    )
 
 
 def run_tts_step(up: Upstash, job: dict, ad_dir: Path) -> Path:
     p = job["params"]["tts"]
-    report_progress(up, job, "tts", "gerando áudio via MiniMax...")
+    provider = "Inworld" if inworld.is_inworld_voice(p["voice_id"]) else "MiniMax"
+    report_progress(up, job, "tts", f"gerando áudio via {provider}...")
     filename = _sanitize_filename(p.get("filename", ""), "raw_tts")
     out_path = ad_dir / f"{filename}.mp3"
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tts.generate_speech(
-        config.minimax_api_key(), p["text"], p["voice_id"], out_path,
-        speed=p.get("speed", 1.0), emotion=p.get("emotion"), language_boost=p.get("language_boost"),
-    )
+    if provider == "Inworld":
+        transcript = inworld.generate_speech(
+            config.inworld_api_key(), p["text"], p["voice_id"], out_path,
+            speed=p.get("speed", 1.0), language_boost=p.get("language_boost"),
+        )
+        # Saved where the cut step looks for a cached transcript, so it
+        # doesn't pay to transcribe audio whose words are already timed.
+        transcribe.save_transcript(ad_dir / "edit", out_path.stem, transcript)
+    else:
+        tts.generate_speech(
+            config.minimax_api_key(), p["text"], p["voice_id"], out_path,
+            speed=p.get("speed", 1.0), emotion=p.get("emotion") or None, language_boost=p.get("language_boost"),
+        )
     add_artifact(up, job, str(out_path))
     return out_path
 
@@ -133,19 +172,17 @@ def run_cut_silence_step(up: Upstash, job: dict, ad_dir: Path, source_audio: Pat
     edit_dir = ad_dir / "edit"
     edit_dir.mkdir(parents=True, exist_ok=True)
     # language_boost: only known in the pipeline flow (same as voice_id) —
-    # the language the TTS step was told to speak, so Scribe doesn't have
-    # to guess it. None/"auto" keeps Scribe's auto-detect.
+    # the language the TTS step was told to speak, so the transcription
+    # doesn't have to guess it. None/"auto" keeps auto-detect.
     transcript_path = transcribe.transcribe_one(
-        source_audio, edit_dir, config.elevenlabs_api_key(), cache_key=base_name,
-        language=transcribe.scribe_language_for(language_boost),
+        source_audio, edit_dir, config.inworld_api_key(), cache_key=base_name,
+        language_boost=language_boost,
     )
 
     report_progress(up, job, "cut_silence", "cortando silêncio...")
-    # voice_id: only known in the pipeline flow (the TTS step that just
-    # generated source_audio knows which voice it used) — the standalone
-    # "Cortar Silêncio" tab cuts an existing, arbitrary audio file with no
-    # known voice, so it never passes this and behavior there is
-    # unaffected by VOICE_OVERRIDES.
+    # voice_id: known in the pipeline flow (the TTS step just used it) or
+    # picked by the user in "Cortar Silêncio"/"Sincronizar" (see
+    # run_voice_cut_step). None cuts with the defaults.
     result = cut_silence_pipeline.cut_silence(source_audio, transcript_path, edit_dir, base_name, voice_id=voice_id)
 
     # publish_final_as (Fluxo Completo only): the edit/ copy is internal
@@ -266,7 +303,7 @@ def run_sync_from_capcut_step(up: Upstash, job: dict, draft_name: str, expert_fo
         edit_dir = audio_path.parent / "edit"
         report_progress(up, job, "sync", f"transcrevendo {audio_path.name}...")
         transcript_path = transcribe.transcribe_one(
-            audio_path, edit_dir, config.elevenlabs_api_key(), cache_key=audio_path.stem,
+            audio_path, edit_dir, config.inworld_api_key(), cache_key=audio_path.stem,
         )
         data = json.loads(transcript_path.read_text(encoding="utf-8"))
         words = [w for w in data["words"] if w.get("type") == "word"]
@@ -327,8 +364,10 @@ def run_job(up: Upstash, job: dict) -> None:
     elif job_type == "cut_silence":
         rel = params["audio_filename"]
         source_audio = ad_dir / rel
-        base_name = _base_name_for_rel_path(rel)
-        run_cut_silence_step(up, job, ad_dir, source_audio, base_name)
+        if params.get("cut_voice_id"):
+            run_voice_cut_step(up, job, source_audio, params["cut_voice_id"])
+        else:
+            run_cut_silence_step(up, job, ad_dir, source_audio, _base_name_for_rel_path(rel))
 
     elif job_type == "sync":
         rel = params["audio_filename"]
@@ -340,8 +379,13 @@ def run_job(up: Upstash, job: dict) -> None:
         # instead of failing the whole queue item. Like the Fluxo Completo
         # batch, it skips the CapCut draft.
         batch = bool(params.get("batch"))
-        found = _find_existing_cut(ad_dir, rel)
-        if found:
+        cut_voice_id = params.get("cut_voice_id")
+        found = None if cut_voice_id else _find_existing_cut(ad_dir, rel)
+        if cut_voice_id:
+            # A picked voice means "redo the cut", even if one exists.
+            cut = run_voice_cut_step(up, job, source_audio, cut_voice_id)
+            final_mp3, sentences_json, kept_ranges_json = cut["final_mp3"], cut["sentences_json"], cut["kept_ranges_json"]
+        elif found:
             final_mp3, sentences_json, kept_ranges_json = found
         elif not batch:
             _, sentences_json, _ = catalog.resolve_cut_result(ad_dir, base_name)
@@ -366,20 +410,26 @@ def run_job(up: Upstash, job: dict) -> None:
     elif job_type == "cut_and_sync":
         # "Cortar Silêncio" tab's combined option — same two steps as
         # "pipeline", minus the TTS step: starts from an existing audio
-        # file (not freshly generated), so no voice_id is known here
-        # either (see run_cut_silence_step's own note on this). Reuses
-        # pipeline's _CORTADO/_SINCRONIZADO naming for consistency.
+        # file (not freshly generated). Reuses pipeline's
+        # _CORTADO/_SINCRONIZADO naming for consistency. With a voice picked,
+        # everything lands next to the audio, replacing its previous versions.
         rel = params["audio_filename"]
         source_audio = ad_dir / rel
         base_name = _base_name_for_rel_path(rel)
-        cut_result = run_cut_silence_step(
-            up, job, ad_dir, source_audio, base_name,
-            publish_final_as=ad_dir / f"{base_name}_CORTADO.mp3",
-        )
-        run_sync_step(up, job, ad_dir, params["expert_folder"],
+        output_dir = ad_dir
+        if params.get("cut_voice_id"):
+            source_audio = _uncut_audio(source_audio)
+            output_dir, base_name = source_audio.parent, source_audio.stem
+            cut_result = run_voice_cut_step(up, job, source_audio, params["cut_voice_id"])
+        else:
+            cut_result = run_cut_silence_step(
+                up, job, ad_dir, source_audio, base_name,
+                publish_final_as=ad_dir / f"{base_name}_CORTADO.mp3",
+            )
+        run_sync_step(up, job, output_dir, params["expert_folder"],
                       cut_result["sentences_json"], cut_result["final_mp3"],
                       cut_result["kept_ranges_json"], base_name, source_audio,
-                      out_video_override=ad_dir / f"{base_name}_SINCRONIZADO.mp4",
+                      out_video_override=output_dir / f"{base_name}_SINCRONIZADO.mp4",
                       generate_draft=params.get("generate_capcut_draft", True),
                       append_to_draft_name=(params.get("capcut_append_to") or "").strip() or None)
 
@@ -438,12 +488,20 @@ def main_loop() -> None:
 
     print(f"worker rodando ({WORKER_ID}), aguardando jobs a cada {config.POLL_INTERVAL_S}s...")
     last_catalog_push = 0.0
+    inworld_voices: list[dict] = []
 
     def push_catalog() -> None:
+        nonlocal inworld_voices
+        # Voices cloned on Inworld's site show up by themselves. If the list
+        # can't be fetched, keep the last one: the folders still refresh.
+        try:
+            inworld_voices = inworld.list_custom_voices(config.inworld_api_key())
+        except (Exception, SystemExit) as exc:  # noqa: BLE001
+            print(f"não consegui listar as vozes da Inworld: {exc}")
         cat = catalog.build_catalog(config.EDICAO_VIDEOS_ROOT, config.CAPCUT_DRAFTS_ROOT)
         up.set("catalog:ads", json.dumps(cat["ads"]))
         up.set("catalog:experts", json.dumps(cat["experts"]))
-        up.set("catalog:voices", json.dumps(cat["voices"], ensure_ascii=False))
+        up.set("catalog:voices", json.dumps(inworld_voices + cat["voices"], ensure_ascii=False))
         up.set("catalog:ad_tree", json.dumps(cat["ad_tree"]))
         up.set("catalog:capcut_drafts", json.dumps(cat["capcut_drafts"]))
         up.set("catalog:updated_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))

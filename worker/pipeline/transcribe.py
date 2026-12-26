@@ -1,45 +1,27 @@
-"""ElevenLabs Scribe transcription. Ported from video-use/helpers/transcribe.py,
-self-contained (no cross-repo import) per the plan's isolation rule.
+"""Transcription with word timestamps, via Inworld speech-to-text. The stored
+JSON keeps the shape of the ElevenLabs Scribe files this used to produce
+("words" with text/start/end/type), so older cached transcripts stay valid.
 """
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tempfile
-import time
 from pathlib import Path
 
-import requests
+from . import inworld
 
-SCRIBE_URL = "https://api.elevenlabs.io/v1/speech-to-text"
-
-# MiniMax language_boost name (tts.LANGUAGES) -> ISO 639-3 code for Scribe's
-# language_code. Scribe's auto-detect has misfired on clean Spanish TTS
-# (detected "jpn" and returned 3 junk words for a 64s ad), so when the
-# pipeline knows the language it generated, it's passed through instead.
-MINIMAX_TO_SCRIBE_LANGUAGE = {
-    "Chinese": "zho", "Chinese,Yue": "yue", "English": "eng", "Arabic": "ara",
-    "Russian": "rus", "Spanish": "spa", "French": "fra", "Portuguese": "por",
-    "German": "deu", "Turkish": "tur", "Dutch": "nld", "Ukrainian": "ukr",
-    "Vietnamese": "vie", "Indonesian": "ind", "Japanese": "jpn", "Italian": "ita",
-    "Korean": "kor", "Thai": "tha", "Polish": "pol", "Romanian": "ron",
-    "Greek": "ell", "Czech": "ces", "Finnish": "fin", "Hindi": "hin",
-    "Bulgarian": "bul", "Danish": "dan", "Hebrew": "heb", "Malay": "msa",
-    "Persian": "fas", "Slovak": "slk", "Swedish": "swe", "Croatian": "hrv",
-    "Filipino": "fil", "Hungarian": "hun", "Norwegian": "nor", "Slovenian": "slv",
-    "Catalan": "cat", "Nynorsk": "nor", "Tamil": "tam", "Afrikaans": "afr",
-}
+# One request takes ~16 MB; long audio goes in pieces, cut at a pause so no
+# word is split. 10 min of the mp3 below is ~5 MB.
+_MAX_PIECE_S = 600.0
+_PAUSE_SEARCH_S = 60.0
 
 # Normal speech runs ~2-3 words/s. Far below this means the transcript is
 # junk (wrong language detected, etc.), and every downstream step would
 # fail with a confusing error (e.g. NoSplitPointError on one 58s "sentence").
 _MIN_WORDS_PER_SECOND = 0.5
 _MIN_DURATION_TO_CHECK_S = 5.0
-
-
-def scribe_language_for(language_boost: str | None) -> str | None:
-    """None for "auto"/unknown, so Scribe falls back to auto-detect."""
-    return MINIMAX_TO_SCRIBE_LANGUAGE.get(language_boost or "")
 
 
 def _transcript_problem(payload: dict) -> str | None:
@@ -56,46 +38,76 @@ def _transcript_problem(payload: dict) -> str | None:
     )
 
 
-def extract_audio(source_path: Path, dest: Path) -> None:
-    cmd = [
-        "ffmpeg", "-y", "-i", str(source_path),
-        "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
-        str(dest),
-    ]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def _duration(path: Path) -> float:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+        capture_output=True, text=True, check=True,
+    )
+    return float(out.stdout.strip())
 
 
-def call_scribe(audio_path: Path, api_key: str, language: str | None = None, num_speakers: int | None = None) -> dict:
-    data: dict[str, str] = {
-        "model_id": "scribe_v1",
-        "diarize": "true",
-        "tag_audio_events": "true",
-        "timestamps_granularity": "word",
-    }
-    if language:
-        data["language_code"] = language
-    if num_speakers:
-        data["num_speakers"] = str(num_speakers)
+def _piece_bounds(source: Path, total: float) -> list[tuple[float, float]]:
+    if total <= _MAX_PIECE_S:
+        return [(0.0, total)]
+    result = subprocess.run(
+        ["ffmpeg", "-i", str(source), "-vn", "-af", "silencedetect=noise=-30dB:d=0.25", "-f", "null", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    starts = [float(x) for x in re.findall(r"silence_start: (-?[\d.]+)", result.stderr)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", result.stderr)]
+    pauses = [(s + e) / 2 for s, e in zip(starts, ends)]
+    bounds = []
+    start = 0.0
+    while total - start > _MAX_PIECE_S:
+        limit = start + _MAX_PIECE_S
+        cut = max((p for p in pauses if limit - _PAUSE_SEARCH_S <= p <= limit), default=limit)
+        bounds.append((start, cut))
+        start = cut
+    bounds.append((start, total))
+    return bounds
 
-    with open(audio_path, "rb") as f:
-        resp = requests.post(
-            SCRIBE_URL,
-            headers={"xi-api-key": api_key},
-            files={"file": (audio_path.name, f, "audio/wav")},
-            data=data,
-            timeout=1800,
-        )
-    if resp.status_code != 200:
-        raise RuntimeError(f"Scribe returned {resp.status_code}: {resp.text[:500]}")
-    return resp.json()
+
+def _extract_piece(source: Path, dest: Path, start: float, end: float) -> None:
+    subprocess.run(
+        ["ffmpeg", "-y", "-ss", f"{start:.3f}", "-i", str(source), "-t", f"{end - start:.3f}",
+         "-vn", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "64k", str(dest)],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+
+
+def _transcribe_source(source: Path, api_key: str, language_boost: str | None) -> dict:
+    total = _duration(source)
+    payload: dict = {"language_code": None, "text": "", "audio_duration_secs": round(total, 3), "words": []}
+    with tempfile.TemporaryDirectory() as tmp:
+        for start, end in _piece_bounds(source, total):
+            piece = Path(tmp) / "piece.mp3"
+            _extract_piece(source, piece, start, end)
+            part = inworld.transcribe(api_key, piece, language_boost)
+            payload["language_code"] = part["language_code"]
+            payload["source"] = part["source"]
+            payload["text"] = f"{payload['text']} {part['text']}".strip()
+            payload["words"] += [
+                {**w, "start": round(w["start"] + start, 3), "end": round(w["end"] + start, 3)}
+                for w in part["words"]
+            ]
+    return payload
+
+
+def save_transcript(edit_dir: Path, cache_key: str, payload: dict) -> Path:
+    """Where transcribe_one looks first. Call it after writing the audio: a
+    transcript older than its audio is ignored."""
+    out_path = edit_dir / "transcripts" / f"{cache_key}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return out_path
 
 
 def transcribe_one(
     source: Path,
     edit_dir: Path,
     api_key: str,
-    language: str | None = None,
-    num_speakers: int | None = None,
+    language_boost: str | None = None,
     cache_key: str | None = None,
 ) -> Path:
     """Transcribe a single audio/video file. Returns path to transcript JSON.
@@ -103,9 +115,8 @@ def transcribe_one(
     cache_key defaults to source.stem; pass an explicit one when source files
     from different subfolders could share a filename, to avoid collisions.
     """
-    transcripts_dir = edit_dir / "transcripts"
-    transcripts_dir.mkdir(parents=True, exist_ok=True)
-    out_path = transcripts_dir / f"{cache_key or source.stem}.json"
+    cache_key = cache_key or source.stem
+    out_path = edit_dir / "transcripts" / f"{cache_key}.json"
 
     # A cached transcript is only valid if it's newer than the source audio.
     # Filenames get reused (e.g. regenerating TTS output under the same
@@ -120,15 +131,10 @@ def transcribe_one(
         if _transcript_problem(cached) is None:
             return out_path
 
-    with tempfile.TemporaryDirectory() as tmp:
-        audio = Path(tmp) / f"{source.stem}.wav"
-        extract_audio(source, audio)
-        payload = call_scribe(audio, api_key, language, num_speakers)
-
+    payload = _transcribe_source(source, api_key, language_boost)
     problem = _transcript_problem(payload)
     if problem:
         out_path.unlink(missing_ok=True)
         raise RuntimeError(problem)
 
-    out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    return out_path
+    return save_transcript(edit_dir, cache_key, payload)

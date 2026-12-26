@@ -17,6 +17,9 @@ export interface JobParams {
   // was never cut, names the video {audio}_SINCRONIZADO.mp4 next to the
   // audio (instead of the shared final_sincronizado.mp4) and skips CapCut.
   batch?: boolean;
+  // Cortar Silêncio / Sincronizar: whose cut settings to use. When set, the
+  // worker redoes the cut from the original audio even if one exists.
+  cut_voice_id?: string;
   tts?: {
     text: string;
     voice_id: string;

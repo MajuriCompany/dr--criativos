@@ -12,7 +12,8 @@ import ManageVoices from "./ManageVoices";
 import PipelineBatchForm from "./PipelineBatchForm";
 import BatchQueuePanel from "./BatchQueuePanel";
 import SyncBatchForm from "./SyncBatchForm";
-import { AdFolderField, EMOTIONS, Field, LANGUAGES, inputClass } from "./formParts";
+import { AdFolderField, EMOTIONS, Field, LANGUAGES, VoiceSelect, inputClass } from "./formParts";
+import { NO_VOICE, isInworldVoice, maxSpeed } from "@/lib/voices";
 
 const TABS: { id: JobType; label: string }[] = [
   { id: "tts", label: "Gerar Áudio" },
@@ -42,6 +43,7 @@ export default function Dashboard() {
   const [generateCapcutDraft, setGenerateCapcutDraft] = useState(true);
   const [capcutMode, setCapcutMode] = useState<"new" | "append">("new");
   const [capcutAppendTo, setCapcutAppendTo] = useState("");
+  const [cutVoiceId, setCutVoiceId] = useState("");
   const [cutAlsoSync, setCutAlsoSync] = useState(false);
   const [syncSource, setSyncSource] = useState<"audio" | "capcut">("audio");
   const [syncCapcutDraft, setSyncCapcutDraft] = useState("");
@@ -85,8 +87,11 @@ export default function Dashboard() {
         if (type === "cut_silence" || type === "sync" || combinedCutSync) {
           params.audio_filename = audioFilename;
         }
+        if ((type === "cut_silence" || combinedCutSync) && cutVoiceId !== NO_VOICE) {
+          params.cut_voice_id = cutVoiceId;
+        }
         if (type === "tts") {
-          params.tts = { text, voice_id: voiceId, speed, emotion, language_boost: language, filename: ttsFilename.trim() };
+          params.tts = { text, voice_id: voiceId, speed, emotion: isInworldVoice(voiceId) ? "" : emotion, language_boost: language, filename: ttsFilename.trim() };
         }
         if (type === "sync" || combinedCutSync) {
           params.expert_folder = expertFolder;
@@ -129,7 +134,7 @@ export default function Dashboard() {
     : !!effectiveAdFolder &&
       (!needsTts || (text.trim() && voiceId && ttsFilename.trim())) &&
       (!needsExpert || expertFolder) &&
-      (!needsAudioFilename || audioFilename) &&
+      (!needsAudioFilename || (audioFilename && cutVoiceId)) &&
       (tab !== "tts" || true) &&
       (!showsCapcutOptions || !generateCapcutDraft || capcutMode !== "append" || capcutAppendTo);
 
@@ -267,6 +272,23 @@ export default function Dashboard() {
         )}
 
         {tab === "cut_silence" && (
+          <Field label="Voz do áudio (define o corte)">
+            <VoiceSelect
+              voices={catalog.voices}
+              value={cutVoiceId}
+              onChange={setCutVoiceId}
+              noVoiceLabel="Outra voz (corte padrão)"
+            />
+            {cutVoiceId !== NO_VOICE && (
+              <p className="mt-1 text-xs text-slate-500">
+                Corta o áudio original com o ajuste dessa voz e salva como {"{nome}"}_CORTADO.mp3 ao lado
+                dele, substituindo o corte anterior.
+              </p>
+            )}
+          </Field>
+        )}
+
+        {tab === "cut_silence" && (
           <label className="flex items-center gap-2 text-xs text-slate-400">
             <input
               type="checkbox"
@@ -298,14 +320,14 @@ export default function Dashboard() {
               <p className="mt-1 text-right text-xs text-slate-500">{text.length} caracteres</p>
             </Field>
             <Field label="Voz">
-              <select value={voiceId} onChange={(e) => setVoiceId(e.target.value)} className={inputClass}>
-                <option value="">selecione...</option>
-                {catalog.voices.map((v) => (
-                  <option key={v.voice_id} value={v.voice_id}>
-                    {v.name}
-                  </option>
-                ))}
-              </select>
+              <VoiceSelect
+                voices={catalog.voices}
+                value={voiceId}
+                onChange={(id) => {
+                  setVoiceId(id);
+                  setSpeed((s) => Math.min(s, maxSpeed(id)));
+                }}
+              />
             </Field>
             <ManageVoices voices={catalog.voices} onAdded={() => catalog.refresh()} />
             <Field label="Idioma do texto">
@@ -317,7 +339,7 @@ export default function Dashboard() {
                 ))}
               </select>
               <p className="mt-1 text-xs text-slate-500">
-                Ajuda o MiniMax a não confundir o idioma (ex. achar que espanhol é português) —
+                Ajuda a voz a não confundir o idioma (ex. achar que espanhol é português) —
                 deixe em Automático se não estiver tendo esse problema.
               </p>
             </Field>
@@ -326,22 +348,24 @@ export default function Dashboard() {
                 <input
                   type="range"
                   min={0.5}
-                  max={2}
+                  max={maxSpeed(voiceId)}
                   step={0.05}
                   value={speed}
                   onChange={(e) => setSpeed(parseFloat(e.target.value))}
                   className="w-full"
                 />
               </Field>
-              <Field label="Entonação">
-                <select value={emotion} onChange={(e) => setEmotion(e.target.value)} className={inputClass}>
-                  {EMOTIONS.map((e) => (
-                    <option key={e} value={e}>
-                      {e}
-                    </option>
-                  ))}
-                </select>
-              </Field>
+              {!isInworldVoice(voiceId) && (
+                <Field label="Entonação">
+                  <select value={emotion} onChange={(e) => setEmotion(e.target.value)} className={inputClass}>
+                    {EMOTIONS.map((e) => (
+                      <option key={e} value={e}>
+                        {e}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
             </div>
           </>
         )}
