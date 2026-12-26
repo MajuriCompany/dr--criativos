@@ -288,6 +288,16 @@ VOICE_OVERRIDES: dict[str, dict] = {
         "padding_s": 0.06,
         "lead_in_s": 0.04,
     },
+    # Inworld "CADENAS" (clone IVC, TTS-2 Flash). User asked for the same
+    # softer cut as Sebastian. Measured 2026-12-26 on a 72s Spanish ad: the
+    # default removed sound louder than -35dB (word endings) in 20 of 41 cuts
+    # and cut inside 3 words; with these values nothing above -46dB is
+    # removed. 71.97s -> 62.76s, 30 cuts (default: 58.78s / 41 cuts).
+    "inworld:fleet-basil-4140__cadenas": {
+        "noise_db": -35.0,
+        "padding_s": 0.06,
+        "lead_in_s": 0.04,
+    },
 }
 
 SENTENCE_END = set(".!?")
